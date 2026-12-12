@@ -515,6 +515,13 @@ class TrademarkScraper:
                             self.db.add(pdf_file)
                             self.db.commit()
                             self.db.refresh(pdf_file)
+                        elif (existing_pdf.records_extracted or 0) == 0:
+                            existing_pdf.file_path = result["file_path"]
+                            existing_pdf.file_size_bytes = result["file_size_bytes"]
+                            existing_pdf.download_url = result["download_url"]
+                            existing_pdf.download_date = datetime.utcnow()
+                            existing_pdf.extraction_status = ExtractionStatus.PENDING
+                            self.db.commit()
                         
                         if progress_callback:
                             progress_callback({

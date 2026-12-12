@@ -89,8 +89,9 @@ class PDFExtractor:
                                 self.db.add(item)
                                 self.db.commit()
                                 records_saved += 1
-                            except Exception:
+                            except Exception as item_err:
                                 self.db.rollback()
+                                print(f"   -> [WARN] Failed saving record {getattr(item, 'application_number', '?')}: {item_err}")
             
             # Update PDF file status
             p = self.db.query(PDFFile).filter(PDFFile.id == pdf_file.id).first()
@@ -169,13 +170,13 @@ class PDFExtractor:
                         
                         record = self._parse_page_text(text, page_num)
                         if record:
-                            # Extract trademark logo image if embedded on the page
-                            imgs = page.get_images()
+                            # Extract trademark logo image if embedded on the page (skipping header emblem)
+                            is_bilingual = bool(re.search(r'TRADE\s+MARKS\s+PUBLICATION\s+DETAILS|Application\s+Number\s*:', text, re.IGNORECASE))
+                            target_xref = self._find_trademark_image_xref(page, is_bilingual)
                             has_logo = False
-                            if imgs:
+                            if target_xref is not None:
                                 try:
-                                    xref = imgs[0][0]
-                                    base_img = doc.extract_image(xref)
+                                    base_img = doc.extract_image(target_xref)
                                     img_bytes = base_img.get("image")
                                     if img_bytes:
                                         from PIL import Image
@@ -279,6 +280,203 @@ class PDFExtractor:
             print(f"[ERROR] pdfplumber fallback failed on {file_path}: {e}")
             return records, total_pages
     
+    def _find_trademark_image_xref(self, page, is_bilingual: bool) -> Optional[int]:
+        """Return the xref of the trademark logo on the page, skipping repeated header emblems."""
+        imgs = page.get_images()
+        if not imgs:
+            return None
+
+        if not is_bilingual:
+            return imgs[0][0]
+
+        for img in imgs:
+            xref = img[0]
+            try:
+                rects = page.get_image_rects(xref)
+                # In the bilingual IP India layout, the national emblem sits in the top header (y1 < 135).
+                if rects and all(r.y1 < 135 for r in rects):
+                    continue
+                return xref
+            except Exception:
+                continue
+        return None
+
+    @staticmethod
+    def _clamp(value: Optional[str], max_len: int) -> Optional[str]:
+        if value is None:
+            return None
+        value = str(value).strip()
+        return value[:max_len] if len(value) > max_len else value
+
+    @staticmethod
+    def _derive_fallback_trademark_name(
+        applicant_name: Optional[str],
+        applicant_type: Optional[str],
+    ) -> str:
+        if not applicant_name:
+            return "DEVICE MARK"
+        is_person = bool(
+            re.match(r'^(MR\.?|MRS\.?|MS\.?|SH\.?|SHRI|SMT\.?|DR\.?|M\/S\.?)\b', applicant_name, re.IGNORECASE)
+        ) or (applicant_type and applicant_type.upper() == 'INDIVIDUAL')
+        if is_person:
+            return "DEVICE MARK"
+        clean_brand = re.sub(
+            r'\b(LIMITED LIABILITY COMPANY|LLC|GMBH|INC\.?|CORP\.?|CORPORATION|AG|S\.?A\.?|SARL|B\.?V\.?|LIMITED|LTD\.?|PVT\.?\s+LTD\.?|PRIVATE\s+LIMITED|LLP|COMPANY|CO\.?|S\.?P\.?A\.?|S\.?R\.?L\.?)\b',
+            '',
+            applicant_name,
+            flags=re.IGNORECASE
+        ).strip(' ,.-&')
+        return clean_brand or "DEVICE MARK"
+
+    def _parse_bilingual_page_text(self, lines: List[str], text: str, page_num: int) -> Optional[Dict]:
+        """
+        Parse the bilingual Hindi/English labeled IP India Trademark Journal page format
+        introduced in newer journals (e.g. Journal #2290+).
+        """
+        app_m = re.search(r'Application\s+Number\s*:\s*(\d{5,12})', text, re.IGNORECASE)
+        if not app_m:
+            return None
+
+        app_num = app_m.group(1)
+        filing_m = re.search(r'Date\s+of\s+Filing\s*:\s*(\d{2}[-/]\d{2}[-/]\d{4})', text, re.IGNORECASE)
+        filing_date = self._parse_date(filing_m.group(1)) if filing_m else None
+
+        applicant_name_parts: List[str] = []
+        applicant_address_parts: List[str] = []
+        applicant_type: Optional[str] = None
+        class_num: Optional[int] = None
+        goods_services_parts: List[str] = []
+        used_since: Optional[str] = None
+        office_location: Optional[str] = None
+        associated_parts: List[str] = []
+        priority_parts: List[str] = []
+        attorney_parts: List[str] = []
+        tm_lines: List[str] = []
+
+        section: Optional[str] = None
+
+        for line in lines:
+            if re.search(r'Proprietor/Applicant\s+Address\b|आवेदक\s+का\s+पता', line, re.IGNORECASE):
+                section = "APPLICANT_ADDRESS"
+                continue
+            if re.search(r'Proprietor/Applicant\b', line, re.IGNORECASE):
+                section = "APPLICANT_NAME"
+                continue
+            if re.search(r'Type\s+of\s+Applicant\b', line, re.IGNORECASE):
+                section = "APPLICANT_TYPE"
+                continue
+            if re.search(r'/\s*Class\s*$', line, re.IGNORECASE):
+                section = "CLASS"
+                continue
+            if re.search(r'Description\s+of\s*$|Goods/Services\s*$', line, re.IGNORECASE):
+                if section != "GOODS":
+                    section = "GOODS"
+                continue
+            if re.search(r'Used\s+Since\s*$', line, re.IGNORECASE):
+                section = "USED_SINCE"
+                continue
+            if re.search(r'/\s*Jurisdiction\s*$', line, re.IGNORECASE):
+                section = "OFFICE"
+                continue
+            if re.search(r'Condition\s+And\s*$|^Restriction\s*$', line, re.IGNORECASE):
+                section = "CONDITION"
+                continue
+            if re.search(r'^Priority\s+Details\s*$', line, re.IGNORECASE):
+                section = "PRIORITY"
+                continue
+            if re.search(r'International\s+Registration\s+No\.?', line, re.IGNORECASE):
+                m_ir = re.search(r'International\s+Registration\s+No\.?\s*:?\s*(.+)$', line, re.IGNORECASE)
+                if m_ir and m_ir.group(1).strip():
+                    associated_parts.append(f"IR No: {m_ir.group(1).strip()}")
+                    section = None
+                else:
+                    section = "IR_NO"
+                continue
+            if re.search(r'Address\s+for\s+service|Attorney|Agents?\s*address', line, re.IGNORECASE):
+                section = "ATTORNEY"
+                continue
+            if re.search(r'Advertised\s+Trade\s*Mark\b', line, re.IGNORECASE):
+                # Drop wrapped Hindi prefix fragment (e.g. "िव") from preceding section
+                if priority_parts and len(priority_parts[-1]) <= 6 and not re.search(r'[A-Za-z0-9]', priority_parts[-1]):
+                    priority_parts.pop()
+                if goods_services_parts and len(goods_services_parts[-1]) <= 6 and not re.search(r'[A-Za-z0-9]', goods_services_parts[-1]):
+                    goods_services_parts.pop()
+                section = "TRADEMARK"
+                after_label = re.split(r'Advertised\s+Trade\s*Mark\s*:?\s*', line, flags=re.IGNORECASE)[-1].strip()
+                if after_label:
+                    tm_lines.append(after_label)
+                continue
+
+            if section == "APPLICANT_NAME":
+                applicant_name_parts.append(line)
+            elif section == "APPLICANT_ADDRESS":
+                applicant_address_parts.append(line)
+            elif section == "APPLICANT_TYPE":
+                if not applicant_type:
+                    applicant_type = line
+                else:
+                    applicant_type = f"{applicant_type} {line}"
+            elif section == "CLASS":
+                if class_num is None:
+                    m_cls = re.search(r'\b(\d{1,2})\b', line)
+                    if m_cls:
+                        class_num = int(m_cls.group(1))
+            elif section == "GOODS":
+                if class_num is None:
+                    m_cls = re.search(r'\bClass\s+(\d{1,2})\b', line, re.IGNORECASE)
+                    if m_cls:
+                        class_num = int(m_cls.group(1))
+                goods_services_parts.append(line)
+            elif section == "USED_SINCE":
+                if not used_since:
+                    used_since = line
+            elif section == "OFFICE":
+                if not office_location:
+                    office_location = line.upper()
+            elif section == "PRIORITY":
+                priority_parts.append(line)
+            elif section == "IR_NO":
+                associated_parts.append(f"IR No: {line}")
+                section = None
+            elif section == "ATTORNEY":
+                attorney_parts.append(line)
+            elif section == "TRADEMARK":
+                tm_lines.append(line)
+
+        # Strip trailing journal page number from the last section (usually TRADEMARK or GOODS)
+        if tm_lines and re.match(r'^\d{1,6}$', tm_lines[-1]):
+            tm_lines.pop()
+        if not tm_lines and goods_services_parts and re.match(r'^\d{1,6}$', goods_services_parts[-1]):
+            goods_services_parts.pop()
+
+        if priority_parts:
+            associated_parts.insert(0, f"Priority: {' '.join(priority_parts)}")
+
+        applicant_name = " ".join(applicant_name_parts).strip() or None
+        trademark_name = " ".join(tm_lines).strip() or self._derive_fallback_trademark_name(applicant_name, applicant_type)
+
+        attorney_name = attorney_parts[0] if attorney_parts else None
+        attorney_address = ", ".join(attorney_parts[1:]) if len(attorney_parts) > 1 else None
+
+        return {
+            "application_number": self._clamp(app_num, 100),
+            "filing_date": filing_date,
+            "trademark_name": self._clamp(trademark_name or "DEVICE MARK", 495),
+            "applicant_name": self._clamp(applicant_name or "Unknown", 495),
+            "applicant_address": ", ".join(applicant_address_parts) if applicant_address_parts else None,
+            "applicant_type": self._clamp(applicant_type, 195),
+            "class_number": class_num,
+            "attorney_name": self._clamp(attorney_name, 495),
+            "attorney_address": attorney_address,
+            "associated_with": self._clamp(" | ".join(associated_parts) if associated_parts else None, 195),
+            "used_since": self._clamp(used_since, 95),
+            "office_location": self._clamp(office_location, 195),
+            "goods_services": " ".join(goods_services_parts) if goods_services_parts else None,
+            "page_number": page_num,
+            "image_path": None,
+            "raw_text": text[:3000],
+        }
+
     def _parse_page_text(self, text: str, page_num: int) -> Optional[Dict]:
         """
         Parse text of a single page to extract trademark application details with high precision
@@ -289,6 +487,10 @@ class PDFExtractor:
         lines = [l.strip() for l in text.split('\n') if l.strip()]
         if not lines:
             return None
+
+        # Newer IP India bilingual format (e.g. Journal #2290+)
+        if re.search(r'Application\s+Number\s*:\s*\d{5,12}', text, re.IGNORECASE):
+            return self._parse_bilingual_page_text(lines, text, page_num)
             
         # Check for application number pattern: 7-10 digits followed by DD/MM/YYYY
         app_idx = -1
@@ -482,34 +684,21 @@ class PDFExtractor:
 
         # 5. If trademark_name is empty (e.g. Device / Logo mark), determine clean mark
         if not trademark_name:
-            if applicant_name:
-                is_person = bool(re.match(r'^(MR\.?|MRS\.?|MS\.?|SH\.?|SHRI|SMT\.?|DR\.?|M\/S\.?)\b', applicant_name, re.IGNORECASE)) or (applicant_type == 'INDIVIDUAL')
-                if is_person:
-                    trademark_name = "DEVICE MARK"
-                else:
-                    clean_brand = re.sub(
-                        r'\b(LIMITED LIABILITY COMPANY|LLC|GMBH|INC\.?|CORP\.?|CORPORATION|AG|S\.?A\.?|SARL|B\.?V\.?|LIMITED|LTD\.?|PVT\.?\s+LTD\.?|PRIVATE\s+LIMITED|LLP|COMPANY|CO\.?|S\.?P\.?A\.?|S\.?R\.?L\.?)\b',
-                        '',
-                        applicant_name,
-                        flags=re.IGNORECASE
-                    ).strip(' ,.-&')
-                    trademark_name = clean_brand or "DEVICE MARK"
-            else:
-                trademark_name = "DEVICE MARK"
+            trademark_name = self._derive_fallback_trademark_name(applicant_name, applicant_type)
                     
         return {
-            "application_number": app_num,
+            "application_number": self._clamp(app_num, 100),
             "filing_date": filing_date,
-            "trademark_name": trademark_name or "DEVICE MARK",
-            "applicant_name": applicant_name or "Unknown",
+            "trademark_name": self._clamp(trademark_name or "DEVICE MARK", 495),
+            "applicant_name": self._clamp(applicant_name or "Unknown", 495),
             "applicant_address": ", ".join(applicant_address) if applicant_address else None,
-            "applicant_type": applicant_type,
+            "applicant_type": self._clamp(applicant_type, 195),
             "class_number": class_num,
-            "attorney_name": attorney_name,
+            "attorney_name": self._clamp(attorney_name, 495),
             "attorney_address": ", ".join(attorney_address) if attorney_address else None,
-            "associated_with": " | ".join(associated_with_parts) if associated_with_parts else None,
-            "used_since": used_since,
-            "office_location": office_location,
+            "associated_with": self._clamp(" | ".join(associated_with_parts) if associated_with_parts else None, 195),
+            "used_since": self._clamp(used_since, 95),
+            "office_location": self._clamp(office_location, 195),
             "goods_services": " ".join(goods_services) if goods_services else None,
             "page_number": page_num,
             "image_path": None,
@@ -518,12 +707,15 @@ class PDFExtractor:
     
     def _parse_date(self, date_str: str) -> Optional[datetime]:
         """
-        Parse date string in DD/MM/YYYY format
+        Parse date string in DD/MM/YYYY or DD-MM-YYYY format
         """
-        try:
-            return datetime.strptime(date_str.strip(), "%d/%m/%Y").date()
-        except Exception:
-            return None
+        cleaned = date_str.strip()
+        for fmt in ("%d/%m/%Y", "%d-%m-%Y"):
+            try:
+                return datetime.strptime(cleaned, fmt).date()
+            except Exception:
+                continue
+        return None
     
     @staticmethod
     def _generate_wordmark_image(trademark_name: str, app_number: str = "", class_number: Optional[int] = None):
