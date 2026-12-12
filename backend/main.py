@@ -2,8 +2,9 @@
 Main FastAPI application entry point
 """
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from contextlib import asynccontextmanager
 
 from src.config.database import engine, Base
@@ -155,6 +156,12 @@ downloads_path.mkdir(parents=True, exist_ok=True)
 # Mount static downloads directory for images & PDFs
 app.mount("/downloads", StaticFiles(directory=str(downloads_path)), name="downloads")
 
+# Optional bundled frontend SPA directory (used in single-container production deploy)
+frontend_dist = Path(__file__).resolve().parent / "frontend_dist"
+frontend_index = frontend_dist / "index.html"
+if (frontend_dist / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(frontend_dist / "assets")), name="frontend-assets")
+
 # Include routers
 app.include_router(journals.router, prefix="/api/journals", tags=["Journals"])
 app.include_router(trademarks.router, prefix="/api/trademarks", tags=["Trademarks"])
@@ -165,7 +172,9 @@ app.include_router(export.router, prefix="/api", tags=["Export"])
 
 @app.api_route("/", methods=["GET", "HEAD"])
 async def root():
-    """Root endpoint"""
+    """Root endpoint (serves SPA index when bundled, otherwise API info)"""
+    if frontend_index.is_file():
+        return FileResponse(str(frontend_index))
     return {
         "message": "Trademark Journal Scraper API",
         "version": "1.0.0",
@@ -348,6 +357,23 @@ async def refresh_wordmarks(force: bool = True):
         return {"status": "error", "error": str(e)}
     finally:
         db.close()
+
+
+if frontend_index.is_file():
+    _frontend_root = frontend_dist.resolve()
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        """Serve static frontend assets or fallback to SPA index.html."""
+        if full_path in ("api", "downloads", "health") or full_path.startswith(
+            ("api/", "downloads/", "docs", "redoc", "openapi.json")
+        ):
+            raise HTTPException(status_code=404, detail="Not Found")
+
+        candidate = (frontend_dist / full_path).resolve()
+        if candidate.is_relative_to(_frontend_root) and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(frontend_index))
 
 
 if __name__ == "__main__":

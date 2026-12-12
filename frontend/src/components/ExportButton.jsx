@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { API_BASE_URL } from '../config/apiBase'
 import { 
   Download, FileSpreadsheet, FileStack, File, 
   Archive, ChevronDown, Check, FolderArchive, Sparkles,
@@ -38,11 +39,7 @@ export default function ExportButton({ type, filters, journalId, journalIds }) {
   }, [])
 
   const getExportUrl = (format = selectedFormat) => {
-    const apiHost = import.meta.env.VITE_API_URL || 
-      (typeof window !== 'undefined' && !window.location.hostname.includes('localhost') && !window.location.hostname.includes('127.0.0.1')
-        ? 'https://trademark-data-journal-backend.onrender.com'
-        : 'http://localhost:8000')
-    const baseUrl = `${apiHost}/api`
+    const baseUrl = `${API_BASE_URL}/api`
     
     switch (type) {
       case 'all': {

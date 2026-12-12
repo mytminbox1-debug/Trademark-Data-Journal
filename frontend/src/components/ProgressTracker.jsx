@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { API_BASE_URL } from '../config/apiBase'
 import { motion, AnimatePresence } from 'framer-motion'
 import { 
   Download, FileCheck, Loader2, CheckCircle2, XCircle, 
@@ -59,8 +60,7 @@ export default function ProgressTracker({
     if (mode === 'download') endpoint = '/api/scraper/download-pdfs'
     if (mode === 'extract') endpoint = '/api/scraper/extract-pdfs'
 
-    const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
-    const es = new EventSource(`${API_BASE}${endpoint}`)
+    const es = new EventSource(`${API_BASE_URL}${endpoint}`)
     eventSourceRef.current = es
 
     es.onmessage = (event) => {
