@@ -44,6 +44,8 @@ backend/downloads/2276/
 *.log
 *.tmp
 *.zip
+*.db
+backend/trademark_journal.db
 
 # Environment
 .env

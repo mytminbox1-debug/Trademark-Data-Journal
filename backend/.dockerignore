@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.env.*
+*.db
+*.log
+*.tmp
+downloads/*.pdf
+downloads/*.tmp
+venv/
+env/
