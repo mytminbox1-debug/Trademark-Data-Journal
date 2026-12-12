@@ -9,11 +9,7 @@ import {
   Image as ImageIcon, Download, Maximize2, X, Sparkles, Tag
 } from 'lucide-react'
 import { format } from 'date-fns'
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || 
-  (typeof window !== 'undefined' && !window.location.hostname.includes('localhost') && !window.location.hostname.includes('127.0.0.1')
-    ? 'https://trademark-data-journal-backend.onrender.com'
-    : 'http://localhost:8000')
+import { getImageUrl } from '../config/apiBase'
 
 export default function TrademarkDetail() {
   const { id } = useParams()
@@ -29,9 +25,7 @@ export default function TrademarkDetail() {
   if (error) return <ErrorMessage message={error.message} />
   
   const tm = trademark
-  const fullImageUrl = tm.image_url 
-    ? (tm.image_url.startsWith('http') ? tm.image_url : `${API_BASE_URL}${tm.image_url}`)
-    : null
+  const fullImageUrl = getImageUrl(tm.image_url)
   const hasValidImage = Boolean(fullImageUrl && !imageError)
 
   return (

@@ -14,18 +14,7 @@ import LoadingSpinner from '../components/LoadingSpinner'
 import ErrorMessage from '../components/ErrorMessage'
 import Pagination from '../components/Pagination'
 import ExportButton from '../components/ExportButton'
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || 
-  (typeof window !== 'undefined' && !window.location.hostname.includes('localhost') && !window.location.hostname.includes('127.0.0.1')
-    ? 'https://trademark-data-journal-backend.onrender.com'
-    : 'http://localhost:8000')
-
-const getImageUrl = (pathOrUrl) => {
-  if (!pathOrUrl) return null
-  if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) return pathOrUrl
-  const clean = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`
-  return `${API_BASE_URL}${clean}`
-}
+import { getImageUrl } from '../config/apiBase'
 
 const POPULAR_CLASSES = [5, 9, 30, 35, 41, 42]
 const OFFICES = ['Mumbai', 'Delhi', 'Kolkata', 'Chennai', 'Ahmedabad']
